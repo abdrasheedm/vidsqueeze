@@ -12,15 +12,14 @@ __pycache__/
 tests/tmp/
 tests/tmp_*/
 
+# App data: originals, compressed copies, logs, thumbnails. Can reach tens of GB.
+VideoCompressor/
+
 # macOS
 .DS_Store
 ._*
 .Spotlight-V100
 .Trashes
-
-# Windows
-Thumbs.db
-Desktop.ini
 
 # Editors / IDEs
 .vscode/

@@ -1,4 +1,5 @@
 """FastAPI server for the local web UI."""
+import json
 import mimetypes
 import os
 import re
@@ -10,7 +11,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from . import ledger, library, phone, thumbs
-from .config import (LIBRARY_DIR, PIDFILE, VIDEO_EXTENSIONS, ensure_data_dirs)
+from .config import (API_VERSION, EXPERIMENTS_DIR, LIBRARY_DIR, PIDFILE, VIDEO_EXTENSIONS,
+                     ensure_data_dirs, missing_tools)
 from .encoder import EncodeOptions
 from .job import EncodePhase, PullPhase, PushPhase, check_disk_space
 
@@ -74,6 +76,12 @@ def device():
         "mac_free_bytes": disk.free,
     })
     return status
+
+
+@app.get("/api/system")
+def system():
+    """Lets the page detect a stale server and warn about missing tools."""
+    return {"api_version": API_VERSION, "missing_tools": missing_tools()}
 
 
 @app.get("/api/videos")
@@ -198,6 +206,30 @@ def media(item_id: str, which: str, request: Request):
     return _ranged_file(path, request)
 
 
+# ---------------------------------------------------------------- compare tests
+
+@app.get("/api/experiments")
+def experiments():
+    """Sample encodes of the same clip with different settings."""
+    try:
+        with open(os.path.join(EXPERIMENTS_DIR, "index.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"clips": []}
+
+
+@app.get("/api/experiments/{clip_id}/{key}")
+def experiment_media(clip_id: str, key: str, request: Request):
+    # Only serve what the index lists, so the URL can't name arbitrary files.
+    clip = next((c for c in experiments()["clips"] if c["id"] == clip_id), None)
+    if not clip or key not in {"original", *(t["key"] for t in clip["tests"])}:
+        raise HTTPException(status_code=404, detail="no such test video")
+    path = os.path.join(EXPERIMENTS_DIR, clip_id, key + ".mp4")
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="test video is missing")
+    return _ranged_file(path, request)
+
+
 # ---------------------------------------------------------------- library / review
 
 @app.get("/api/library")
@@ -232,10 +264,22 @@ def approve(req: ApproveRequest):
 class DeleteRequest(BaseModel):
     item_ids: list[str] = []
     originals_of_pushed: bool = False
+    everything: bool = False     # delete every video file, keeping the records
+
+
+@app.get("/api/library/cleanup-preview")
+def cleanup_preview():
+    """Sizes for the cleanup buttons, so they can say what they will remove."""
+    return library.cleanup_preview()
 
 
 @app.post("/api/library/cleanup")
 def cleanup(req: DeleteRequest):
+    if req.everything:
+        # Frees the space but keeps meta.json and the thumbnail, so the record
+        # of what was compressed - and how much it saved - survives.
+        result = library.purge_media()
+        return {**result, "usage": library.disk_usage()}
     freed = 0
     if req.originals_of_pushed:
         freed += library.delete_originals(states=("pushed",))
@@ -272,12 +316,15 @@ def start_pull(req: PullRequest):
 
 class EncodeRequest(BaseModel):
     item_ids: list[str] = []     # empty = every pulled item
-    profile: str = "quality"
-    crf: int = 32
+    profile: str = "fast"
+    crf: int = 28
     preset: str = "slow"
-    vt_quality: int = 55
+    vt_quality: int = 45
     max_long_edge: int = 1920
+    max_fps: int = 30            # 0 = keep original frame rate
     audio_bitrate: str = "128k"
+    batch_size: int = 0          # rest after this many files (0 = never)
+    rest_seconds: int = 0        # how long to rest between batches
 
 
 @app.post("/api/phases/encode")
@@ -295,7 +342,10 @@ def start_encode(req: EncodeRequest):
         preset=req.preset if req.preset in ("medium", "slow") else "slow",
         vt_quality=max(1, min(100, req.vt_quality)),
         max_long_edge=req.max_long_edge if req.max_long_edge > 0 else 0,
+        max_fps=max(0, min(60, req.max_fps)),
         audio_bitrate=req.audio_bitrate,
+        batch_size=max(0, min(1000, req.batch_size)),
+        rest_seconds=max(0, min(3600, req.rest_seconds)),
     )
     _phase = EncodePhase(ids, opts).start()
     return _phase.snapshot()
@@ -358,5 +408,9 @@ def history():
 
 @app.post("/api/open-library")
 def open_library():
-    subprocess.Popen(["open", LIBRARY_DIR])
+    ensure_data_dirs()
+    try:
+        subprocess.Popen(["open", LIBRARY_DIR])
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Could not open folder: {e}")
     return {"ok": True}

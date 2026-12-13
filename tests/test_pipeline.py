@@ -79,7 +79,8 @@ def compress(src, dst, opts):
 def common_checks(label, src, dst, pr_in, pr_out):
     check(f"{label}: duration preserved", abs(pr_out.duration - pr_in.duration) <= 1.0,
           f"{pr_in.duration} -> {pr_out.duration}")
-    check(f"{label}: fps preserved", abs(pr_out.fps - pr_in.fps) < 0.5,
+    want = 30 if 31 < pr_in.fps < 100 else pr_in.fps
+    check(f"{label}: fps as expected", abs(pr_out.fps - want) < 0.5,
           f"{pr_in.fps} -> {pr_out.fps}")
     check(f"{label}: HEVC output", pr_out.video_codec == "hevc", pr_out.video_codec)
     check(f"{label}: file mtime preserved", abs(os.path.getmtime(dst) - MTIME) <= 1,
@@ -160,6 +161,33 @@ def main():
     print(f"  encoded in {secs:.1f}s")
     check("sdr720: output is 8-bit", not pr_out.is_10bit, pr_out.pix_fmt)
     common_checks("sdr720", src_s, dst_s, pr_in, pr_out)
+
+    print("== 5. 10-bit HDR → fast profile (VideoToolbox 10-bit) ==")
+    # The one thing that must never happen to HDR footage is a silent drop to
+    # 8-bit, which washes the colours out. The fast profile has to keep it 10-bit.
+    dst_hw = os.path.join(TMP, "out_hdr_fast.mp4")
+    pr_in, pr_out, secs = compress(src_h, dst_hw, fast)
+    print(f"  encoded in {secs:.1f}s, {os.path.getsize(src_h)} -> "
+          f"{os.path.getsize(dst_hw)} bytes")
+    check("hdr-fast: output stays 10-bit", pr_out.is_10bit, pr_out.pix_fmt)
+    check("hdr-fast: transfer preserved", pr_out.color_transfer == "smpte2084",
+          pr_out.color_transfer)
+    check("hdr-fast: primaries preserved", pr_out.color_primaries == "bt2020",
+          pr_out.color_primaries)
+    common_checks("hdr-fast", src_h, dst_hw, pr_in, pr_out)
+
+    print("== 6. Frame rate option ==")
+    src_60 = os.path.join(TMP, "sixty.mp4")
+    gen_source(src_60, "1280x720", 60, ["-c:v", "libx264", "-preset", "ultrafast",
+                                        "-pix_fmt", "yuv420p"])
+    _, pr_out, _ = compress(src_60, os.path.join(TMP, "out_keep60.mp4"),
+                            EncodeOptions(max_fps=0))
+    check("keep original: stays 60fps", abs(pr_out.fps - 60) < 0.5, pr_out.fps)
+    src_slow = os.path.join(TMP, "slowmo.mp4")
+    gen_source(src_slow, "1280x720", 120, ["-c:v", "libx264", "-preset", "ultrafast",
+                                           "-pix_fmt", "yuv420p"])
+    _, pr_out, _ = compress(src_slow, os.path.join(TMP, "out_slowmo.mp4"), EncodeOptions())
+    check("slow motion: keeps 120fps", abs(pr_out.fps - 120) < 1, pr_out.fps)
 
     print()
     if failures:

@@ -6,15 +6,22 @@ from dataclasses import dataclass
 
 from .config import FFMPEG
 
+SLOW_MOTION_FPS = 100
+
 
 @dataclass
 class EncodeOptions:
-    profile: str = "quality"          # "quality" (libx265) or "fast" (hevc_videotoolbox)
-    crf: int = 32                     # quality profile
+    profile: str = "fast"             # "quality" (libx265) or "fast" (hevc_videotoolbox)
+    crf: int = 28                     # quality profile; x265's own default
     preset: str = "slow"              # quality profile: medium | slow
-    vt_quality: int = 55              # fast profile: -q:v 1..100 (higher = better)
+    vt_quality: int = 45              # fast profile: -q:v 1..100 (higher = better)
     max_long_edge: int = 1920         # None/0 = keep original resolution
+    max_fps: int = 30                 # None/0 = keep original frame rate
     audio_bitrate: str = "128k"
+    # Pacing for long runs: rest `rest_seconds` after every `batch_size` files.
+    # 0 on either disables it.
+    batch_size: int = 0
+    rest_seconds: int = 0
 
 
 def build_command(src, dst, opts, pr):
@@ -22,12 +29,18 @@ def build_command(src, dst, opts, pr):
     cmd = [FFMPEG, "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
            "-i", src, "-map_metadata", "0", "-map_chapters", "0"]
 
+    filters = []
+    # Slow-motion clips (120/240 fps) keep every frame: dropping them would ruin
+    # the slow playback. The +1 leaves 30 fps clips that measure 30.02 alone.
+    if opts.max_fps and opts.max_fps + 1 < pr.fps < SLOW_MOTION_FPS:
+        filters.append(f"fps={int(opts.max_fps)}")
     if opts.max_long_edge:
         m = int(opts.max_long_edge)
         # Cap the long edge; works for landscape and portrait, never upscales.
-        cmd += ["-vf",
-                f"scale=w='min(iw,{m})':h='min(ih,{m})':"
-                f"force_original_aspect_ratio=decrease:force_divisible_by=2"]
+        filters.append(f"scale=w='min(iw,{m})':h='min(ih,{m})':"
+                       f"force_original_aspect_ratio=decrease:force_divisible_by=2")
+    if filters:
+        cmd += ["-vf", ",".join(filters)]
 
     ten_bit = pr.is_10bit or pr.is_hdr
     if opts.profile == "fast":
@@ -88,14 +101,19 @@ class Encoder:
                     self.speed = val
             rc = self._proc.wait()
         if self._cancelled:
-            if os.path.exists(dst):
-                os.remove(dst)
+            _unlink(dst)
             raise EncodeCancelled()
         if rc != 0:
-            if os.path.exists(dst):
-                os.remove(dst)
+            _unlink(dst)
             raise RuntimeError(f"ffmpeg exited with code {rc} (see {log_path})")
         self.progress = 1.0
+
+
+def _unlink(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 class EncodeCancelled(Exception):

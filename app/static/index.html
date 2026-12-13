@@ -276,6 +276,16 @@ label.chk { display: inline-flex; align-items: center; gap: 7px; font-size: 13px
 .revsize s { color: var(--text-faint); text-decoration-color: var(--text-faint); }
 .revacts { display: flex; gap: 6px; }
 
+/* ---------- compare tests ---------- */
+.trow { display: grid; grid-template-columns: minmax(0,1fr) 84px 110px 100px 116px; gap: 12px;
+        align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-subtle);
+        font-size: 13px; font-variant-numeric: tabular-nums; }
+.trow:first-child { border-top: 0; }
+.trow button { white-space: nowrap; }
+.trow .badge { justify-self: start; }
+.trow.thead { color: var(--text-muted); font-size: 11px; letter-spacing: .4px;
+              text-transform: uppercase; background: var(--bg-surface); }
+
 /* ---------- compare modal ---------- */
 #modal { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
          padding: 18px 20px 20px; background: rgba(6,7,9,.86);
@@ -283,18 +293,40 @@ label.chk { display: inline-flex; align-items: center; gap: 7px; font-size: 13px
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 .mhead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .mtitle { font-size: 16px; font-weight: 600; letter-spacing: -.1px; }
+/* Explicit 1fr tracks, not the implicit auto ones: an auto-sized row is
+   content-sized, so a percentage height on the child resolves against nothing
+   and a portrait clip sizes itself from its own intrinsic height instead of
+   the stage. */
 .stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: 10px;
+         grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr);
          background: #000; border-radius: var(--r-lg); overflow: hidden; position: relative;
          border: 1px solid var(--border-default); }
-/* slider-overlay compare */
-.cmpwrap { position: relative; display: inline-block; max-width: 100%; max-height: 100%;
-           line-height: 0; }
-.cmpwrap video { max-width: 100%; max-height: 100%; display: block; }
-.cmpwrap video.top { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* side-by-side: two equal panes that fit inside the stage */
-.cmpwrap.side { display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-                width: 100%; height: 100%; align-items: center; }
-.cmpwrap.side video { width: 100%; height: 100%; object-fit: contain; }
+/* slider-overlay compare.
+   The wrapper carries the clip's own aspect ratio (--cmp-ar, set from the
+   video's real dimensions once metadata loads) and is clamped on both axes, so
+   a portrait clip is bounded by the stage's height instead of overflowing it
+   and being cropped. Both videos then fill the same box, which is also what
+   keeps the split line aligned with the pixels underneath it. */
+.cmpwrap { position: relative; line-height: 0;
+           aspect-ratio: var(--cmp-ar, 16 / 9);
+           height: 100%; width: auto; max-width: 100%; max-height: 100%; }
+.cmpwrap video { position: absolute; inset: 0; width: 100%; height: 100%;
+                 object-fit: contain; display: block; }
+/* side-by-side: two equal panes that fit inside the stage. The row is an
+   explicit 1fr for the same reason as .stage above - an auto row leaves the
+   videos' height:100% unresolved, so a portrait clip grows to its intrinsic
+   height and spills out of the wrapper. */
+.cmpwrap.side { display: grid; grid-template-columns: 1fr 1fr;
+                grid-template-rows: minmax(0, 1fr); gap: 8px;
+                aspect-ratio: auto; width: 100%; height: 100%; align-items: center; }
+.cmpwrap.side video { position: static; width: 100%; height: 100%; min-height: 0;
+                      object-fit: contain; }
+/* DOM order is compressed-then-original, because split mode overlays the
+   original on top. Pin the columns so each pane matches its label, and pin
+   both to row 1: with only the column fixed, auto-placement puts #vA on a new
+   implicit row and leaves #vB's row at zero height. */
+.cmpwrap.side #vA { grid-column: 1; grid-row: 1; }
+.cmpwrap.side #vB { grid-column: 2; grid-row: 1; }
 .cmpline { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.9);
            box-shadow: 0 0 12px rgba(0,0,0,.8); pointer-events: none; }
 .cmphandle { position: absolute; top: 50%; left: 50%; width: 38px; height: 38px;
@@ -357,6 +389,9 @@ details[open] summary::before { content: "▾ "; }
 </style>
 </head>
 <body>
+<div id="staleBanner" class="hidden"
+     style="background:var(--danger); color:#2d0707; padding:10px 16px; font-size:13px;
+            font-weight:600; text-align:center"></div>
 <div class="wrap">
 
   <div class="masthead">
@@ -398,7 +433,8 @@ details[open] summary::before { content: "▾ "; }
       <span class="muted" id="devText"></span>
       <div class="grow"></div>
       <span class="muted num" id="macText"></span>
-      <button class="ghost sm" onclick="fetch('/api/open-library',{method:'POST'})">Open library</button>
+      <button class="ghost sm" id="openLibBtn" onclick="openLibrary()"
+              title="Open the folder holding your originals and compressed copies">Open library</button>
     </div>
     <div class="muted hidden" id="devHelp" style="margin-top:12px;line-height:1.6">
       Enable <b style="color:var(--text-secondary)">Developer options → USB debugging</b>
@@ -418,6 +454,7 @@ details[open] summary::before { content: "▾ "; }
     <div class="track"><div class="fill" id="phBar"></div></div>
     <div class="row" style="margin-top:10px">
       <span class="muted num" id="phCount"></span>
+      <span class="muted num grow" id="phEta" style="text-align:right"></span>
     </div>
   </div>
 
@@ -428,6 +465,8 @@ details[open] summary::before { content: "▾ "; }
       <span class="stepnum">2</span> Compress <span id="cntPulled" class="stepcount hidden"></span></button>
     <button id="tabReview" onclick="showTab('review')">
       <span class="stepnum">3</span> Review &amp; approve <span id="cntReview" class="stepcount hidden"></span></button>
+    <button id="tabTests" onclick="showTab('tests')">
+      <span class="stepnum">⇄</span> Compare tests</button>
   </div>
 
   <!-- ===== 1 · SELECT ===== -->
@@ -482,8 +521,8 @@ details[open] summary::before { content: "▾ "; }
       <h2>Encoder profile</h2>
       <div class="row">
         <div class="seg">
-          <button id="pQuality" class="on" onclick="setProfile('quality')">Quality · x265</button>
-          <button id="pFast" onclick="setProfile('fast')">Fast · hardware</button>
+          <button id="pQuality" onclick="setProfile('quality')">Quality · x265</button>
+          <button id="pFast" class="on" onclick="setProfile('fast')">Fast · hardware</button>
         </div>
         <span class="muted" id="profileHint"></span>
       </div>
@@ -491,22 +530,35 @@ details[open] summary::before { content: "▾ "; }
         <summary>Advanced settings</summary>
         <div class="advgrid">
           <label class="f">CRF · quality
-            <span class="row" style="gap:8px"><input type="range" id="crf" min="24" max="36" value="32"
+            <span class="row" style="gap:8px"><input type="range" id="crf" min="24" max="36" value="28"
               oninput="crfVal.textContent=this.value" style="width:130px">
-              <b class="num" id="crfVal" style="font-size:13px">32</b></span></label>
+              <b class="num" id="crfVal" style="font-size:13px">28</b></span></label>
           <label class="f">x265 preset
             <select id="preset"><option value="slow" selected>slow</option>
               <option value="medium">medium</option></select></label>
           <label class="f">Hardware quality
-            <span class="row" style="gap:8px"><input type="range" id="vtq" min="30" max="80" value="55"
+            <span class="row" style="gap:8px"><input type="range" id="vtq" min="30" max="80" value="45"
               oninput="vtqVal.textContent=this.value" style="width:130px">
-              <b class="num" id="vtqVal" style="font-size:13px">55</b></span></label>
+              <b class="num" id="vtqVal" style="font-size:13px">45</b></span></label>
           <label class="f">Resolution
             <select id="maxEdge"><option value="1920" selected>Downscale to 1080p</option>
+              <option value="0">Keep original</option></select></label>
+          <label class="f">Frame rate
+            <select id="maxFps"><option value="30" selected>Reduce to 30fps</option>
               <option value="0">Keep original</option></select></label>
           <label class="f">Audio
             <select id="abr"><option>96k</option><option selected>128k</option>
               <option>192k</option></select></label>
+          <label class="f">Rest every
+            <span class="row" style="gap:6px">
+              <input type="number" id="batchSize" min="0" max="1000" value="0" style="width:62px">
+              <span class="muted" style="font-size:12px">files</span></span>
+            <span class="muted" style="font-size:11px">0 = run straight through</span></label>
+          <label class="f">Rest for
+            <span class="row" style="gap:6px">
+              <input type="number" id="restSecs" min="0" max="3600" value="120" style="width:62px">
+              <span class="muted" style="font-size:12px">seconds</span></span>
+            <span class="muted" style="font-size:11px">lets the Mac cool down on long runs</span></label>
         </div>
       </details>
       <div class="row" style="margin-top:18px">
@@ -532,22 +584,41 @@ details[open] summary::before { content: "▾ "; }
         </div>
         <button class="ghost sm" onclick="approveAll()">Approve all pending</button>
       </div>
-      <div class="revgrid" id="revGrid"></div>
-      <div class="row" style="margin-top:18px">
+      <div class="row" style="margin-bottom:14px">
         <span id="revSummary" class="muted grow"></span>
         <input id="outDir" class="hidden" placeholder="Output folder" style="min-width:230px">
         <button id="pushBtn" class="good" onclick="startPush()" disabled>Push approved to phone</button>
       </div>
+      <div class="revgrid" id="revGrid"></div>
     </div>
     <div class="card">
       <h2>Disk usage</h2>
       <div class="statgrid" id="diskStats"></div>
-      <div class="row" style="margin-top:14px">
-        <button class="ghost sm" onclick="cleanupOriginals()">Delete originals of pushed videos</button>
-        <span class="muted faint" style="font-size:12px">
-          Both copies are kept until you remove them yourself.</span>
+      <div class="row" style="margin-top:14px; flex-wrap:wrap; gap:8px">
+        <button class="ghost sm" onclick="cleanupOriginals()" id="cleanOrigBtn">
+          Delete originals of pushed videos</button>
+        <button class="ghost sm danger" onclick="cleanupEverything()" id="cleanAllBtn">
+          Delete everything</button>
+        <span class="muted faint" style="font-size:12px" id="cleanHint">
+          Both copies are kept until you remove them yourself. Deleting frees the
+          space but keeps each video's record, thumbnail and the space it saved.</span>
+      </div>
+      <div class="muted faint" style="font-size:11px; margin-top:8px" id="libPath"></div>
+    </div>
+  </div>
+
+  <!-- ===== COMPARE TESTS ===== -->
+  <div id="paneTests" class="hidden">
+    <div class="card">
+      <h2>Compare tests</h2>
+      <div class="muted" style="line-height:1.6">
+        The same clips compressed with different settings. Press <b>Compare</b> to watch one
+        against the original, or pick another version under “Compare against”.
+        Quality is a VMAF score out of 100; from about 93 up, most people can't tell it from
+        the original. For 30fps versions the score does not count the lost smoothness.
       </div>
     </div>
+    <div id="testList"></div>
   </div>
 </div>
 
@@ -568,8 +639,8 @@ details[open] summary::before { content: "▾ "; }
     <div class="cmpwrap" id="cmpwrap">
       <video id="vB" preload="metadata" playsinline></video>
       <video id="vA" class="top" preload="metadata" playsinline></video>
-      <div class="cmplabel" id="labA" style="left:12px">Original<span class="s" id="labAs"></span></div>
-      <div class="cmplabel" id="labB" style="right:12px">Compressed<span class="s" id="labBs"></span></div>
+      <div class="cmplabel" id="labA" style="left:12px"><span id="labAn">Original</span><span class="s" id="labAs"></span></div>
+      <div class="cmplabel" id="labB" style="right:12px"><span id="labBn">Compressed</span><span class="s" id="labBs"></span></div>
       <div class="cmpline" id="cmpline"><div class="cmphandle" id="cmphandle">⇄</div></div>
     </div>
   </div>
@@ -582,10 +653,10 @@ details[open] summary::before { content: "▾ "; }
     <span class="muted num" id="cmpTime">0:00</span>
     <span class="tag" id="tagA">🔊 original</span>
     <span class="tag" id="tagB">compressed</span>
-    <button class="ghost sm" onclick="cmpAudio('A')">Original audio</button>
-    <button class="ghost sm" onclick="cmpAudio('B')">Compressed audio</button>
-    <button class="good sm" onclick="approveFromModal(true)">✓ Approve</button>
-    <button class="danger sm" onclick="approveFromModal(false)">✕ Reject</button>
+    <button class="ghost sm" id="audA" onclick="cmpAudio('A')">Original audio</button>
+    <button class="ghost sm" id="audB" onclick="cmpAudio('B')">Compressed audio</button>
+    <button class="good sm" id="mApprove" onclick="approveFromModal(true)">✓ Approve</button>
+    <button class="danger sm" id="mReject" onclick="approveFromModal(false)">✕ Reject</button>
   </div>
 </div>
 
@@ -593,7 +664,7 @@ details[open] summary::before { content: "▾ "; }
 
 <script>
 let videos = [], selected = new Set(), collapsed = new Set();
-let source = 'phone', profile = 'quality', tab = 'select';
+let source = 'phone', profile = 'fast', tab = 'select';
 let libItems = [], revFilter = 'ready_for_review', modalItem = null;
 let cmpMode = 'split', cmpPos = 50;
 
@@ -603,6 +674,16 @@ const fmtSize = b => b == null ? '–' : b >= GB ? (b/GB).toFixed(2)+' GB' : (b/
 const fmtDate = t => new Date(t*1000).toLocaleDateString(undefined,
   {year:'numeric', month:'short', day:'numeric'});
 const fmtTime = s => isFinite(s) ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '0:00';
+// Coarse, human-scale duration for the ETA. Deliberately not second-accurate:
+// the estimate is not that good, and showing "1h 47m 12s" would imply it is.
+function fmtEta(s) {
+  if (s == null || !isFinite(s) || s < 0) return '';
+  if (s < 60) return 'under a minute';
+  const m = Math.round(s / 60);
+  if (m < 60) return `about ${m} min`;
+  const h = Math.floor(m / 60), rem = m % 60;
+  return rem ? `about ${h}h ${rem}m` : `about ${h}h`;
+}
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -638,11 +719,12 @@ function animateNum(el, to, fmt) {
 
 function showTab(t) {
   tab = t;
-  ['Select','Encode','Review'].forEach(k => {
+  ['Select','Encode','Review','Tests'].forEach(k => {
     $('pane'+k).classList.toggle('hidden', k.toLowerCase() !== t);
     $('tab'+k).classList.toggle('on', k.toLowerCase() === t);
   });
-  if (t !== 'select') loadLibrary();
+  if (t === 'tests') loadTests();
+  else if (t !== 'select') loadLibrary();
 }
 
 // ---------- device ----------
@@ -668,6 +750,11 @@ async function pollDevice() {
     }
     $('macText').textContent =
       `${fmtSize(d.mac_free_bytes)} free · library ${fmtSize(d.library_bytes)}`;
+    // Show the path too, so "Open library" isn't the only way to find it.
+    if (d.library_dir) {
+      $('libPath').textContent = d.library_dir;
+      $('openLibBtn').title = `Open ${d.library_dir}`;
+    }
   } catch (e) {}
 }
 
@@ -831,13 +918,14 @@ function setProfile(p) {
   $('pQuality').classList.toggle('on', p==='quality');
   $('pFast').classList.toggle('on', p==='fast');
   $('profileHint').textContent = p === 'quality'
-    ? 'Best compression. Slow — fine to leave running for hours.'
-    : 'Apple hardware encoder: ~10× faster, files ~1.5–2× larger.';
+    ? 'Better picture for the same size. Slow — fine to leave running for hours.'
+    : 'Uses the Mac\'s video chip: about 15× faster, a little less detail for the same size.';
 }
 async function startEncode() {
   try {
     await postJSON('/api/phases/encode', {profile, crf:+$('crf').value, preset:$('preset').value,
-      vt_quality:+$('vtq').value, max_long_edge:+$('maxEdge').value, audio_bitrate:$('abr').value});
+      vt_quality:+$('vtq').value, max_long_edge:+$('maxEdge').value, max_fps:+$('maxFps').value, audio_bitrate:$('abr').value,
+      batch_size:+$('batchSize').value, rest_seconds:+$('restSecs').value});
     pollPhase();
   } catch (e) { toast(e.message, true); }
 }
@@ -864,25 +952,28 @@ async function pollPhase() {
   if (show) {
     const labels = {pull:'Pulling from phone', encode:'Compressing', push:'Pushing to phone'};
     const badge = $('phKind').parentElement;
-    $('phKind').textContent = running ? (labels[p.kind] || p.kind)
+    $('phKind').textContent = running ? (p.resting ? 'Resting' : (labels[p.kind] || p.kind))
       : p.state === 'done' ? 'Finished' : p.state;
     badge.className = 'badge ' + (running ? 'info' : p.state === 'done' ? 'ok' : 'off');
     badge.querySelector('.dot').classList.toggle('live', running);
 
     const pct = p.total ? 100*p.completed/p.total : 0;
     const bar = $('phBar');
-    // blend the current file's encode progress into the overall bar
-    const shown = (p.kind === 'encode' && running && p.total)
-      ? pct + (p.progress * 100 / p.total) : pct;
-    bar.classList.toggle('indet', running && p.kind !== 'encode' && !p.total);
+    // blend the current file's own progress into the overall bar
+    const shown = (running && p.total) ? pct + (p.progress * 100 / p.total) : pct;
+    bar.classList.toggle('indet', running && !p.total);
     bar.style.width = (running ? shown : 100) + '%';
     $('phPct').textContent = running ? shown.toFixed(0) + '%' : '';
     $('phCancel').classList.toggle('hidden', !running);
     $('phCount').textContent = `${p.completed} of ${p.total} files`;
+    const eta = fmtEta(p.eta);
+    $('phEta').textContent = running && !p.resting && eta ? `${eta} left` : '';
     const it = p.current_item;
-    $('phCurrent').textContent = running
-      ? (it ? it.name + (p.kind === 'encode' && p.speed ? `  ·  ${p.speed}` : '') : '')
-      : (p.error ? p.error : '');
+    // Per-file detail: how far into this file, and how fast it's going.
+    const filePct = p.progress > 0 ? `  ·  ${(p.progress*100).toFixed(0)}%` : '';
+    $('phCurrent').textContent = !running ? (p.error ? p.error : '')
+      : p.resting ? `Letting the machine cool down — next batch in ${p.rest_left}s`
+      : (it ? it.name + filePct + (p.speed ? `  ·  ${p.speed}` : '') : '');
   }
   if (wasRunning && !running) {
     loadLibrary();
@@ -947,7 +1038,9 @@ function renderReview() {
   $('revGrid').innerHTML = items.length ? items.map(m => {
     const saved = m.compressed_size && m.original_size
       ? Math.round(100*(1 - m.compressed_size/m.original_size)) : null;
-    const canCompare = m.compressed_size && m.state !== 'kept_original';
+    // Nothing to play once the files are gone; the record and thumbnail stay.
+    const canCompare = m.compressed_size && m.state !== 'kept_original'
+                       && !m.files_deleted;
     return `<div class="rev ${m.state==='approved'?'approved':m.state==='rejected'?'rejected':''}">
       <div class="revthumb" ${canCompare?`onclick="openCompare('${m.id}')"`:''}>
         <img loading="lazy" src="/api/items/${m.id}/thumb"
@@ -958,7 +1051,7 @@ function renderReview() {
       <div class="revbody">
         <div class="revname" title="${esc(m.name)}">${esc(m.name)}</div>
         <div class="revsize"><s>${fmtSize(m.original_size)}</s> → <b style="color:var(--text-secondary)">${fmtSize(m.compressed_size)}</b>
-          &nbsp;${stateBadge(m.state)}</div>
+          &nbsp;${stateBadge(m.state)}${m.files_deleted?' <span class="muted faint" style="font-size:11px">files removed</span>':''}</div>
         <div class="revacts">
           ${canCompare?`<button class="ghost sm grow" onclick="openCompare('${m.id}')">⇄ Compare</button>`:''}
           ${m.state!=='pushed'&&m.state!=='kept_original'?`
@@ -991,29 +1084,155 @@ function approveAll() {
   if (!ids.length) return toast('Nothing pending review');
   setApproval(ids, true);
 }
-async function cleanupOriginals() {
+async function openLibrary() {
+  // Say what happened instead of leaving the click looking dead.
   try {
-    const d = await postJSON('/api/library/cleanup', {originals_of_pushed:true});
-    toast(d.freed ? `Freed ${fmtSize(d.freed)}` : 'Nothing to delete');
-    loadLibrary();
-  } catch (e) { toast(e.message, true); }
+    await postJSON('/api/open-library', {});
+    toast('Opened the library folder in Finder');
+  } catch (e) { toast(`Could not open the folder: ${e.message}`, true); }
+}
+
+// Destructive actions arm on the first click and fire on the second, so there
+// is always a deliberate second step before anything is removed.
+const armed = {};
+function arm(btnId, label, run) {
+  const b = $(btnId);
+  if (armed[btnId]) {
+    clearTimeout(armed[btnId]); delete armed[btnId];
+    b.textContent = b.dataset.label; b.classList.remove('danger');
+    return run();
+  }
+  b.dataset.label = b.dataset.label || b.textContent.trim();
+  b.textContent = label; b.classList.add('danger');
+  armed[btnId] = setTimeout(() => {
+    delete armed[btnId];
+    b.textContent = b.dataset.label;
+    if (btnId !== 'cleanAllBtn') b.classList.remove('danger');
+  }, 6000);
+}
+
+// Only ever returns a preview it actually understands. An older server without
+// this route answers 404 with a JSON error body, and treating that as "0 files"
+// is how a full library got reported as already empty.
+async function cleanupPreview() {
+  try {
+    const r = await fetch('/api/library/cleanup-preview');
+    if (!r.ok) return null;
+    const p = await r.json();
+    return typeof p.with_files === 'number' ? p : null;
+  } catch (e) { return null; }
+}
+
+async function cleanupOriginals() {
+  const p = await cleanupPreview();
+  if (p && !p.originals_of_pushed) return toast('No pushed videos to clean up');
+  arm('cleanOrigBtn',
+      `Delete ${p ? fmtSize(p.originals_of_pushed) + ' of ' : ''}originals? Click again`,
+      async () => {
+    try {
+      const d = await postJSON('/api/library/cleanup', {originals_of_pushed:true});
+      toast(d.freed ? `Freed ${fmtSize(d.freed)}` : 'Nothing to delete');
+      loadLibrary();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function cleanupEverything() {
+  const p = await cleanupPreview();
+  // Fall back to the already-loaded library rather than guessing "empty".
+  const n = p ? p.with_files : libItems.filter(m => !m.files_deleted).length;
+  if (!n) return toast('No video files left to delete — the records are kept');
+  const warn = p && p.unpushed ? ` — ${p.unpushed} not yet pushed!` : '';
+  arm('cleanAllBtn',
+      `Delete ${n} video files${p ? ', ' + fmtSize(p.everything) : ''}${warn} Click again`,
+      async () => {
+    try {
+      const d = await postJSON('/api/library/cleanup', {everything:true});
+      toast(`Freed ${fmtSize(d.freed)} — ${d.records_kept} records kept`);
+      loadLibrary();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ---------- compare tests ----------
+let testClips = [];
+async function loadTests() {
+  try { testClips = (await api('/api/experiments')).clips; }
+  catch (e) { return toast(e.message, true); }
+  $('testList').innerHTML = testClips.length ? testClips.map((c, i) => `
+    <div class="card">
+      <div class="row">
+        <h2 class="grow" style="margin:0">${esc(c.kind)}
+          <span class="fpath">${esc(c.name)} · original ${fmtSize(c.original_size)}</span></h2>
+        <label class="row muted" style="gap:8px;font-size:12px">Compare against
+          <select id="tbase${i}"><option value="original">Original</option>
+            ${c.tests.map(t => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}
+          </select></label>
+      </div>
+      <div class="listbox">
+        <div class="trow thead"><span>Version</span><span>Size</span><span>Vs original</span>
+          <span>Quality</span><span></span></div>
+        ${c.tests.map(t => {
+          const pct = Math.round(100*(1 - t.size/c.original_size));
+          return `<div class="trow"><span>${esc(t.label)}</span><span>${fmtSize(t.size)}</span>
+            <span>${pct >= 0 ? `−${pct}%` : `+${-pct}% larger`}</span>
+            <span class="badge ${t.vmaf >= 93 ? 'ok' : 'warn'}">${t.vmaf} / 100</span>
+            <button class="ghost sm" onclick="openTest(${i}, '${esc(t.key)}')">⇄ Compare</button></div>`;
+        }).join('')}
+      </div>
+    </div>`).join('') : '<div class="card muted">No test videos yet.</div>';
+}
+function openTest(i, key) {
+  const c = testClips[i], base = $('tbase'+i).value;
+  if (base === key) return toast('That is the same version on both sides — pick another one');
+  const side = k => {
+    const t = c.tests.find(x => x.key === k);
+    return {name: t ? (t.short || t.label) : 'Original', size: t ? t.size : c.original_size,
+            src: `/api/experiments/${c.id}/${k}`};
+  };
+  modalItem = null;
+  openViewer({title: `${c.name} · ${side(base).name} ⇄ ${side(key).name}`, fps: c.tests.find(x => x.key === key).fps, stats: c.kind,
+              aspect: 16 / 9, a: side(base), b: side(key)});
 }
 
 // ---------- compare ----------
 const vA = () => $('vA'), vB = () => $('vB');
-let syncT = null;
+let syncT = null, cmpFps = 30;
 function openCompare(id) {
   const m = libItems.find(x => x.id === id); if (!m) return;
   modalItem = m;
-  $('mTitle').textContent = m.name;
-  const saved = Math.round(100*(1 - m.compressed_size/m.original_size));
-  $('mSaved').textContent = `−${saved}% smaller`;
   const pr = m.probe || {};
-  $('mStats').textContent = pr.width ? `${pr.width}×${pr.height} · ${Math.round(pr.fps||0)}fps` : '';
-  $('labAs').textContent = fmtSize(m.original_size);
-  $('labBs').textContent = fmtSize(m.compressed_size);
-  vA().src = `/api/media/${m.id}/original`;
-  vB().src = `/api/media/${m.id}/compressed`;
+  openViewer({
+    title: m.name, fps: pr.fps,
+    stats: pr.width ? `${pr.width}×${pr.height} · ${Math.round(pr.fps||0)}fps` : '',
+    // Fall back to the probed size until the real one arrives; rotation is baked
+    // into the pixels, so the element's own dimensions are the authority.
+    aspect: pr.width && pr.height ? pr.width / pr.height : 16 / 9,
+    a: {name: 'Original', size: m.original_size, src: `/api/media/${m.id}/original`},
+    b: {name: 'Compressed', size: m.compressed_size, src: `/api/media/${m.id}/compressed`},
+  });
+}
+// a and b are {name, size, src}; a is the left side.
+function openViewer({title, fps, stats, aspect, a: left, b: right}) {
+  cmpFps = fps || 30;
+  $('mTitle').textContent = title;
+  const saved = Math.round(100*(1 - right.size/left.size));
+  $('mSaved').textContent = saved >= 0 ? `−${saved}% smaller` : `+${-saved}% larger`;
+  $('mStats').textContent = stats;
+  $('labAn').textContent = left.name; $('labBn').textContent = right.name;
+  $('labAs').textContent = fmtSize(left.size);
+  $('labBs').textContent = fmtSize(right.size);
+  $('audA').textContent = `${modalItem ? left.name : 'Left'} audio`;
+  $('audB').textContent = `${modalItem ? right.name : 'Right'} audio`;
+  // Approving only means something for a library item.
+  ['mApprove','mReject'].forEach(k => $(k).classList.toggle('hidden', !modalItem));
+  setCmpAspect(aspect);
+  vA().onloadedmetadata = () => {
+    if (vA().videoWidth && vA().videoHeight)
+      setCmpAspect(vA().videoWidth / vA().videoHeight);
+  };
+  vA().src = left.src;
+  vB().src = right.src;
   cmpPos = 50; setCmpMode(cmpMode); cmpAudio('A');
   $('modal').classList.remove('hidden');
   $('cmpPlay').textContent = '▶ Play';
@@ -1034,6 +1253,9 @@ function openCompare(id) {
   vA().addEventListener('ended', () => { vB().pause(); $('cmpPlay').textContent = '↻ Replay'; },
                         {once: false});
 }
+function setCmpAspect(ar) {
+  if (ar > 0 && isFinite(ar)) $('cmpwrap').style.setProperty('--cmp-ar', ar);
+}
 function setCmpMode(mode) {
   cmpMode = mode;
   $('modeSplit').classList.toggle('on', mode === 'split');
@@ -1041,14 +1263,13 @@ function setCmpMode(mode) {
   const wrap = $('cmpwrap'), a = vA(), b = vB();
   if (mode === 'split') {
     wrap.classList.remove('side');
-    a.className = 'top';
     $('cmpline').style.display = '';
     $('labA').style.left = '12px'; $('labB').style.right = '12px'; $('labB').style.left = '';
     applySplit();
   } else {
     // side-by-side: equal panes, original left / compressed right
     wrap.classList.add('side');
-    a.className = ''; a.style.clipPath = 'none';
+    a.style.clipPath = 'none';
     $('cmpline').style.display = 'none';
     // pin each label to its own pane
     $('labA').style.left = '12px';
@@ -1103,7 +1324,7 @@ function cmpSeek(v) {
 }
 function cmpStep(dir) {
   const a = vA(), b = vB();
-  const step = 1/((modalItem?.probe?.fps) || 30);
+  const step = 1/cmpFps;
   a.pause(); b.pause(); $('cmpPlay').textContent = '▶ Play';
   const t = Math.max(0, a.currentTime + dir*step);
   a.currentTime = t; b.currentTime = t;
@@ -1111,9 +1332,9 @@ function cmpStep(dir) {
 function cmpAudio(which) {
   vA().muted = which !== 'A'; vB().muted = which !== 'B';
   $('tagA').className = 'tag' + (which === 'A' ? ' on' : '');
-  $('tagA').textContent = (which === 'A' ? '🔊 ' : '') + 'original';
+  $('tagA').textContent = (which === 'A' ? '🔊 ' : '') + (modalItem ? 'original' : 'left');
   $('tagB').className = 'tag' + (which === 'B' ? ' on' : '');
-  $('tagB').textContent = (which === 'B' ? '🔊 ' : '') + 'compressed';
+  $('tagB').textContent = (which === 'B' ? '🔊 ' : '') + (modalItem ? 'compressed' : 'right');
 }
 async function approveFromModal(ok) {
   if (!modalItem) return;
@@ -1130,7 +1351,31 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'b' || e.key === 'B') cmpAudio('B');
 });
 
-setProfile('quality');
+// Bump alongside API_VERSION in config.py whenever this page needs something
+// the server did not previously provide.
+const NEEDS_API_VERSION = 5;
+
+async function loadSystem() {
+  let sys;
+  try {
+    sys = await (await fetch('/api/system')).json();
+  } catch (e) { return; }
+  // This page is read from disk per request, so a server left running from
+  // before an update serves new markup on old code. Say so plainly rather than
+  // letting buttons quietly do nothing.
+  if ((sys.api_version || 0) < NEEDS_API_VERSION) {
+    const b = $('staleBanner');
+    b.textContent = 'This server is running older code than this page — '
+      + 'restart it (Ctrl+C in its terminal, then ./run.sh again) or some buttons '
+      + 'will silently do nothing.';
+    b.classList.remove('hidden');
+  }
+  if ((sys.missing_tools || []).length)
+    toast('Missing tools: ' + sys.missing_tools.join(', '), true);
+}
+
+setProfile('fast');
+loadSystem();
 pollDevice(); setInterval(pollDevice, 5000);
 pollPhase(); setInterval(pollPhase, 1200);
 loadLibrary();
